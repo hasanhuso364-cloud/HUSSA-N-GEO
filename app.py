@@ -1,30 +1,35 @@
 
 
-from flask import Flask, render_template_string, request, jsonify
+
+import os
+import secrets
 from datetime import datetime
+from collections import deque
+from flask import Flask, render_template_string, request, jsonify
 
 app = Flask(__name__)
-supporters = []
 
-HTML = r"""
+ADMIN_KEY = os.environ.get("ADMIN_KEY", "")
+supporters = []
+notifications = deque(maxlen=100)
+next_id = 1
+
+HTML = """
 <!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HUSSAIN GEO</title>
-
 <style>
-*{box-sizing:border-box}
-body{
-    margin:0;
+body {
     background:#080b0a;
     color:#00ff88;
-    font-family:Arial,sans-serif;
+    font-family:Arial;
     text-align:center;
     padding:35px 15px;
 }
-.container{
+.container {
     max-width:450px;
     margin:auto;
     padding:25px;
@@ -32,9 +37,7 @@ body{
     border-radius:15px;
     background:#101613;
 }
-h1{letter-spacing:3px}
-p{color:#ccc;line-height:1.6}
-button{
+button {
     background:#00ff88;
     color:#001b0e;
     border:0;
@@ -44,13 +47,8 @@ button{
     font-weight:bold;
     cursor:pointer;
 }
-#status{margin:20px 0;color:#fff}
-.supporters{
-    margin-top:25px;
-    border-top:1px solid #00ff8844;
-    padding-top:15px;
-}
-.item{
+p {color:#ccc;line-height:1.6}
+.item {
     background:#18231d;
     padding:12px;
     margin:8px 0;
@@ -59,78 +57,55 @@ button{
 }
 </style>
 </head>
-
 <body>
 <div class="container">
-    <h1>HUSSAIN GEO</h1>
-    <p>Projeye destek olmak için butona basabilirsin.</p>
-
-    <p>
-    Konum izni verirsen konumun sunucuya gönderilir.
-    İzin vermezsen konum bilgisi gönderilmez.
-    </p>
-
-    <button onclick="support()">DESTEK OL</button>
-
-    <div id="status">Henüz işlem yapılmadı.</div>
-
-    <div class="supporters">
-        <h3>DESTEK OLANLAR</h3>
-        <div id="list">Yükleniyor...</div>
-    </div>
+<h1>HUSSAIN GEO</h1>
+<p>Destek olmak için butona basabilirsin.</p>
+<p>Konumun yalnızca butona basıp tarayıcı izni verirsen gönderilir.</p>
+<button onclick="support()">DESTEK OL</button>
+<div id="status">Henüz işlem yapılmadı.</div>
+<h3>DESTEK OLANLAR</h3>
+<div id="list">Henüz destekçi yok.</div>
 </div>
 
 <script>
 function support(){
-    const status = document.getElementById("status");
-
+    const status=document.getElementById("status");
     if(!navigator.geolocation){
-        status.textContent = "Tarayıcı konum özelliğini desteklemiyor.";
+        status.textContent="Konum özelliği desteklenmiyor.";
         return;
     }
-
-    status.textContent = "Konum izni bekleniyor...";
-
-    navigator.geolocation.getCurrentPosition(async position=>{
+    status.textContent="Konum izni bekleniyor...";
+    navigator.geolocation.getCurrentPosition(async p=>{
         try{
-            const response = await fetch("/konum",{
+            const r=await fetch("/konum",{
                 method:"POST",
                 headers:{"Content-Type":"application/json"},
                 body:JSON.stringify({
-                    latitude:position.coords.latitude,
-                    longitude:position.coords.longitude,
-                    accuracy:position.coords.accuracy
+                    latitude:p.coords.latitude,
+                    longitude:p.coords.longitude,
+                    accuracy:p.coords.accuracy
                 })
             });
-
-            const result = await response.json();
-            status.textContent = result.message;
+            const d=await r.json();
+            status.textContent=d.message;
             loadSupporters();
-
-        }catch(error){
-            status.textContent = "Sunucuya ulaşılamadı.";
+        }catch(e){
+            status.textContent="Sunucu hatası.";
         }
-
-    },error=>{
-        status.textContent = "Konum alınamadı. İzin ayarlarını kontrol et.";
-    },{
-        enableHighAccuracy:true,
-        timeout:15000
+    },()=>{
+        status.textContent="Konum izni verilmedi veya konum alınamadı.";
     });
 }
-
 async function loadSupporters(){
     try{
-        const response = await fetch("/destekleyenler");
-        const data = await response.json();
-
-        document.getElementById("list").innerHTML =
-            data.map(x=>`<div class="item">${x}</div>`).join("")
-            || "Henüz destekçi yok.";
-
+        const r=await fetch("/destekleyenler");
+        const data=await r.json();
+        document.getElementById("list").innerHTML=
+        data.map(x=>'<div class="item">'+x+'</div>').join("") ||
+        "Henüz destekçi yok.";
     }catch(e){}
 }
-
 loadSupporters();
 setInterval(loadSupporters,10000);
 </script>
@@ -144,6 +119,7 @@ def home():
 
 @app.route("/konum", methods=["POST"])
 def konum():
+    global next_id
     data = request.get_json(silent=True) or {}
 
     try:
@@ -154,14 +130,21 @@ def konum():
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             return jsonify(message="Geçersiz konum."), 400
 
+        now = datetime.now().isoformat()
+
         supporters.append(f"Destekçi {len(supporters)+1}")
 
-        print("\nGönüllü konum paylaşımı:")
-        print("Enlem:", lat)
-        print("Boylam:", lon)
-        print("Doğruluk:", accuracy, "metre")
-        print("Harita:", f"https://maps.google.com/?q={lat},{lon}")
-        print("Zaman:", datetime.now().isoformat())
+        notifications.append({
+            "id": next_id,
+            "latitude": lat,
+            "longitude": lon,
+            "accuracy": accuracy,
+            "time": now,
+            "map": f"https://maps.google.com/?q={lat},{lon}"
+        })
+        next_id += 1
+
+        print("Gönüllü konum paylaşımı alındı:", now)
 
         return jsonify(message="Teşekkürler! Desteğin alındı.")
 
@@ -171,4 +154,20 @@ def konum():
 @app.route("/destekleyenler")
 def destekleyenler():
     return jsonify(supporters)
+
+@app.route("/bildirimler")
+def bildirimler():
+    if not ADMIN_KEY:
+        return jsonify(error="Sunucu anahtarı ayarlanmamış."), 503
+
+    supplied = request.headers.get("Authorization", "")
+    expected = "Bearer " + ADMIN_KEY
+
+    if not secrets.compare_digest(supplied, expected):
+        return jsonify(error="Yetkisiz erişim."), 401
+
+    return jsonify(list(notifications))
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
 
